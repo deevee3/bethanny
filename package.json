@@ -30,5 +30,5 @@
     "test": "tsx tests/test-parser.ts && tsx tests/test-search.ts && tsx tests/test-live.ts && tsx tests/test-http.ts"
   },
   "type": "module",
-  "version": "1.4.1"
+  "version": "1.5.0"
 }

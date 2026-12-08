@@ -8,7 +8,8 @@
  */
 import assert from "node:assert";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { createHmac } from "node:crypto";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -111,8 +112,12 @@ try {
   const sub1 = (await (await subscribe({ email: "Test@Example.com" })).json()) as {
     ok: boolean;
     already: boolean;
+    emailed: boolean;
   };
-  check("subscribe stores a new email", sub1.ok === true && sub1.already === false);
+  check(
+    "subscribe stores a new email (no RESEND_API_KEY in test env, so emailed:false)",
+    sub1.ok === true && sub1.already === false && sub1.emailed === false,
+  );
   const sub2 = (await (await subscribe({ email: "test@example.com" })).json()) as {
     ok: boolean;
     already: boolean;
@@ -137,6 +142,56 @@ try {
     preflight.status === 204 &&
       (preflight.headers.get("access-control-allow-methods") ?? "").includes("POST"),
   );
+
+  // Unsubscribe round-trip. The test derives the token the same way
+  // the server does: HMAC of the address keyed by the secret the
+  // server wrote to the data dir on first use.
+  const secret = readFileSync(join(dataDir, ".unsubscribe-secret"), "utf8").trim();
+  const tokenFor = (email: string) =>
+    `${Buffer.from(email, "utf8").toString("base64url")}.${createHmac("sha256", secret).update(email).digest().toString("base64url")}`;
+  const unsub = (body: unknown) =>
+    fetch(`${base}/api/unsubscribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const unsubPage = await fetch(
+    `${base}/api/unsubscribe?token=${encodeURIComponent(tokenFor("test@example.com"))}`,
+  );
+  const unsubHtml = await unsubPage.text();
+  check(
+    "unsubscribe confirm page renders for a valid token",
+    unsubPage.status === 200 &&
+      unsubHtml.includes("test@example.com") &&
+      unsubHtml.includes("<form"),
+  );
+  const unsubBad = await fetch(`${base}/api/unsubscribe?token=bogus`);
+  check("unsubscribe rejects a bad token with 400", unsubBad.status === 400);
+  const unsub1 = (await (await unsub({ token: tokenFor("test@example.com") })).json()) as {
+    ok: boolean;
+    removed: boolean;
+  };
+  check("unsubscribe removes the stored address", unsub1.ok === true && unsub1.removed === true);
+  const sub3 = (await (await subscribe({ email: "test@example.com" })).json()) as {
+    ok: boolean;
+    already: boolean;
+  };
+  check(
+    "re-subscribe after unsubscribe stores as new",
+    sub3.ok === true && sub3.already === false,
+  );
+  const unsub2 = (await (await unsub({ token: tokenFor("test@example.com") })).json()) as {
+    ok: boolean;
+    removed: boolean;
+  };
+  check("unsubscribe after re-subscribe removes again", unsub2.ok === true && unsub2.removed === true);
+  const unsub3 = (await (await unsub({ token: tokenFor("test@example.com") })).json()) as {
+    ok: boolean;
+    removed: boolean;
+  };
+  check("unsubscribe of a non-subscriber reports removed:false", unsub3.ok === true && unsub3.removed === false);
+  const unsubBadPost = await unsub({ token: "bogus" });
+  check("unsubscribe POST rejects a bad token with 400", unsubBadPost.status === 400);
 } finally {
   proc.kill();
 }

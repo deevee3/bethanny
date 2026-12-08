@@ -1,6 +1,6 @@
 # Privacy — Bethanny
 
-**Last updated:** 2026-12-05. **Version:** 1.4.1.
+**Last updated:** 2026-12-08. **Version:** 1.5.0.
 
 Bethanny is a read-only skills-library MCP server. She has no
 accounts, no sign-in, and no auth. She serves a local directory of
@@ -16,10 +16,10 @@ skill playbooks (SKILL.md files) to MCP clients.
 - **One exception: the website email form.** The form at
   beth.glenride.com lets a visitor leave an email address to hear
   about new skills. If you submit it, Bethanny stores just that
-  address — nothing else — so Glenride can send those updates. No
-  confirmation email is sent automatically, the address is never
-  sold or shared, and there is still no account and no payment
-  flow.
+  address — nothing else — so Glenride can send those updates, and
+  sends a confirmation email to that address with an unsubscribe
+  link in it. The address is never sold or shared, and there is
+  still no account and no payment flow.
 
 ## What the service logs
 
@@ -45,5 +45,6 @@ skill playbooks (SKILL.md files) to MCP clients.
   kept for availability monitoring and contain no conversation text.
 - **Recipients.** Nobody else. Glenride operates the service; no
   personal data is sold, shared, or sent to third parties.
-- **Your choices.** To have an email address removed, or for any
-  privacy question, contact Glenride at dvaughn@glenride.com.
+- **Your choices.** Every Bethanny email carries an unsubscribe link;
+  using it removes the address. To have an email address removed, or
+  for any privacy question, contact Glenride at dvaughn@glenride.com.

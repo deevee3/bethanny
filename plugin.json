@@ -33,7 +33,7 @@
         "category": "Productivity"
       },
       "publication": {
-        "release_notes": "Version 1.4.1: Bethanny serves the full skills library over stdio and streamable HTTP. Four read-only tools (search_skills, get_skill, list_skills, read_skill_file) plus skill:// resources for every skill. Live directory reads \u2014 new skills appear without a restart. Tool metadata documents every parameter and return field; a name that matches nothing returns close matches instead of a guess. This package sets the directory category to Productivity, shortens the subtitle, adds three starter prompts, and carries five positive and three negative review test cases."
+        "release_notes": "Version 1.5.0: Bethanny serves the full skills library over stdio and streamable HTTP. Four read-only tools (search_skills, get_skill, list_skills, read_skill_file) plus skill:// resources for every skill. Live directory reads \u2014 new skills appear without a restart. Tool metadata documents every parameter and return field; a name that matches nothing returns close matches instead of a guess. The website email signup now sends a confirmation email, and every Bethanny email carries an unsubscribe link. This package sets the directory category to Productivity, shortens the subtitle, adds three starter prompts, and carries five positive and three negative review test cases."
       },
       "review": {
         "commerce": false,
@@ -107,5 +107,5 @@
   ],
   "license": "All rights reserved",
   "name": "bethanny",
-  "version": "1.4.1"
+  "version": "1.5.0"
 }

@@ -35,7 +35,9 @@ browser reads. No auth, CORS-open, `Cache-Control: public, max-age=60`.
 | `GET /api/skills?q=<query>` | Ranked keyword search (same engine as `search_skills`), with `score` and `snippet`. |
 | `GET /api/skills/:name` | One skill's detail including full `body` and bundled `files`. A miss is a 404 with `suggestions`. |
 | `GET /health` | `{ok, app, version, skills}` — live library count. |
-| `POST /api/subscribe` | Website email signup: `{email}` → `{ok, already}`. Stores just the address (deduped) in `BETHANNY_DATA_DIR/subscribers.jsonl` for new-skill updates. No confirmation email is sent. Invalid shape → 400; honeypot `company` field silently ignored. |
+| `POST /api/subscribe` | Website email signup: `{email}` → `{ok, already, emailed}`. Stores just the address (deduped) in `BETHANNY_DATA_DIR/subscribers.jsonl` for new-skill updates and sends a confirmation email from `Bethanny <hello@glenride.com>` (via Resend; `RESEND_API_KEY` must be set, otherwise `emailed:false`). Invalid shape → 400; honeypot `company` field silently ignored. |
+| `GET /api/unsubscribe?token=…` | Unsubscribe confirm page (plain HTML form, no JS). Token is an HMAC of the address, keyed by a secret in `BETHANNY_DATA_DIR/.unsubscribe-secret`. Invalid token → 400. |
+| `POST /api/unsubscribe` | Removes the address from `subscribers.jsonl`: `{token}` → `{ok, removed}` (JSON) or the HTML form post → success page. Every Bethanny email carries this link, plus a `List-Unsubscribe` header. |
 
 ## Run
 

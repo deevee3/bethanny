@@ -19,8 +19,9 @@
  * Read-only by design. Bethanny never writes to the library.
  */
 
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import express from "express";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -282,12 +283,12 @@ const PAGE = (title: string, body: string) => `<!doctype html>
 const PRIVACY_HTML = PAGE(
   "Privacy",
   `<h1>Privacy — Bethanny</h1>
-<p><strong>Last updated:</strong> 2026-12-05. <strong>Version:</strong> ${VERSION}.</p>
+<p><strong>Last updated:</strong> 2026-12-08. <strong>Version:</strong> ${VERSION}.</p>
 <p>Bethanny is a read-only skills-library MCP server. She has no accounts, no sign-in, and no auth. She serves a local directory of skill playbooks (SKILL.md files) to MCP clients.</p>
 <h2>What the service receives</h2>
 <ul>
 <li><strong>Tool arguments only.</strong> When a client calls a tool, Bethanny receives the arguments that call needs: a search query, a skill name, or a file path inside a skill directory. Nothing else about the conversation is sent — no conversation history, no name, no contact details, no location, no device information.</li>
-<li><strong>One exception: the website email form.</strong> The form at beth.glenride.com lets a visitor leave an email address to hear about new skills. If you submit it, Bethanny stores just that address — nothing else — so Glenride can send those updates. No confirmation email is sent automatically, the address is never sold or shared, and there is still no account and no payment flow.</li>
+<li><strong>One exception: the website email form.</strong> The form at beth.glenride.com lets a visitor leave an email address to hear about new skills. If you submit it, Bethanny stores just that address — nothing else — so Glenride can send those updates, and sends a confirmation email to that address with an unsubscribe link in it. The address is never sold or shared, and there is still no account and no payment flow.</li>
 </ul>
 <h2>What the service logs</h2>
 <ul>
@@ -304,7 +305,7 @@ const PRIVACY_HTML = PAGE(
 <ul>
 <li><strong>Retention.</strong> Tool arguments are not stored. An email address left on the website form is kept only until you ask for it to be removed, so Glenride can send new-skill updates. Server console lines are kept for availability monitoring and contain no conversation text.</li>
 <li><strong>Recipients.</strong> Nobody else. Glenride operates the service; no personal data is sold, shared, or sent to third parties.</li>
-<li><strong>Your choices.</strong> To have an email address removed, or for any privacy question, contact Glenride at <a href="mailto:dvaughn@glenride.com">dvaughn@glenride.com</a>.</li>
+<li><strong>Your choices.</strong> Every Bethanny email carries an unsubscribe link; using it removes the address. To have an email address removed, or for any privacy question, contact Glenride at <a href="mailto:dvaughn@glenride.com">dvaughn@glenride.com</a>.</li>
 </ul>
 <p><a href="/">Bethanny</a> · <a href="/terms">Terms</a></p>`,
 );
@@ -429,13 +430,138 @@ function runHttp(): void {
   // Website email signup — the one write on this server, and it never
   // touches the library. Stores just the address (one JSON line per
   // subscriber) in BETHANNY_DATA_DIR so Glenride can send a note when
-  // new skills land. No confirmation email is sent, nothing is shared.
+  // new skills land. A confirmation email is sent on subscribe, and
+  // every Bethanny email carries an unsubscribe link. Nothing is shared.
   // Synchronous fs in the handler serializes read-check-append, so two
   // concurrent posts cannot interleave.
-  const SUBSCRIBERS_FILE = join(
-    process.env.BETHANNY_DATA_DIR ?? join(process.cwd(), "data"),
-    "subscribers.jsonl",
+  const DATA_DIR = process.env.BETHANNY_DATA_DIR ?? join(process.cwd(), "data");
+  const PUBLIC_URL = (process.env.BETHANNY_PUBLIC_URL ?? "https://bethanny.glenride.com").replace(
+    /\/$/,
+    "",
   );
+  const RESEND_API_KEY = process.env.RESEND_API_KEY ?? "";
+  const FROM = "Bethanny <hello@glenride.com>";
+  const escapeHtml = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  // Unsubscribe tokens are HMAC-SHA256 over the lowercase address,
+  // keyed by a secret that lives in the data dir (created once, mode
+  // 600, never in git) so links survive restarts and rebuilds.
+  let cachedSecret: string | null = null;
+  const getUnsubscribeSecret = (): string => {
+    if (cachedSecret) return cachedSecret;
+    const secretFile = join(DATA_DIR, ".unsubscribe-secret");
+    try {
+      if (existsSync(secretFile)) {
+        const saved = readFileSync(secretFile, "utf8").trim();
+        if (saved) {
+          cachedSecret = saved;
+          return saved;
+        }
+      }
+    } catch {
+      /* fall through to create one */
+    }
+    const fresh = randomBytes(32).toString("hex");
+    try {
+      mkdirSync(DATA_DIR, { recursive: true });
+      writeFileSync(secretFile, fresh + "\n", { encoding: "utf8", mode: 0o600 });
+    } catch (err) {
+      console.error("Bethanny could not persist the unsubscribe secret:", err);
+    }
+    cachedSecret = fresh;
+    return fresh;
+  };
+  const b64url = (buf: Buffer) => buf.toString("base64url");
+  const makeUnsubscribeToken = (email: string): string => {
+    const sig = createHmac("sha256", getUnsubscribeSecret()).update(email).digest();
+    return `${b64url(Buffer.from(email, "utf8"))}.${b64url(sig)}`;
+  };
+  const verifyUnsubscribeToken = (token: string): string | null => {
+    const [emailPart, sigPart] = token.split(".");
+    if (!emailPart || !sigPart) return null;
+    let email: string;
+    try {
+      email = Buffer.from(emailPart, "base64url").toString("utf8");
+    } catch {
+      return null;
+    }
+    if (!EMAIL_SHAPE.test(email)) return null;
+    const expected = createHmac("sha256", getUnsubscribeSecret()).update(email).digest();
+    let given: Buffer;
+    try {
+      given = Buffer.from(sigPart, "base64url");
+    } catch {
+      return null;
+    }
+    if (given.length !== expected.length) return null;
+    return timingSafeEqual(given, expected) ? email : null;
+  };
+  const unsubscribeUrl = (email: string): string =>
+    `${PUBLIC_URL}/api/unsubscribe?token=${encodeURIComponent(makeUnsubscribeToken(email))}`;
+  const removeSubscriber = (email: string): boolean => {
+    let raw: string;
+    try {
+      raw = readFileSync(SUBSCRIBERS_FILE, "utf8");
+    } catch {
+      return false;
+    }
+    const lines = raw.split("\n").filter(Boolean);
+    const kept = lines.filter((line) => {
+      try {
+        return String(JSON.parse(line).email ?? "").toLowerCase() !== email;
+      } catch {
+        return true;
+      }
+    });
+    if (kept.length === lines.length) return false;
+    const tmp = `${SUBSCRIBERS_FILE}.tmp-${process.pid}`;
+    writeFileSync(tmp, kept.length ? kept.join("\n") + "\n" : "", "utf8");
+    renameSync(tmp, SUBSCRIBERS_FILE);
+    return true;
+  };
+  // Confirmation email via Resend (api.resend.com). No key configured
+  // means no email is sent — subscribe still stores the address and
+  // reports emailed:false, so local/dev runs keep working. A send
+  // failure never fails the subscribe; it is logged and reported.
+  const sendConfirmationEmail = async (email: string): Promise<boolean> => {
+    if (!RESEND_API_KEY) {
+      console.error("Bethanny: RESEND_API_KEY is not set; confirmation email skipped.");
+      return false;
+    }
+    const link = unsubscribeUrl(email);
+    const text =
+      "You're on the list.\n\nBethanny will send a short note when new skills land in the library. That's all this address is used for: no account, no sharing, no other mail.\n\nIf this wasn't you, or you'd rather not hear about new skills, unsubscribe here:\n" +
+      link +
+      "\n\n- Bethanny, by Glenride";
+    const html = `<p>You're on the list.</p><p>Bethanny will send a short note when new skills land in the library. That's all this address is used for: no account, no sharing, no other mail.</p><p><a href="${link}">Unsubscribe</a></p><p>- Bethanny, by Glenride</p>`;
+    try {
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${RESEND_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: FROM,
+          to: [email],
+          subject: "You're on the list - Bethanny skills updates",
+          text,
+          html,
+          headers: { "List-Unsubscribe": `<${link}>` },
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) {
+        console.error(`Bethanny: confirmation email to ${email} failed: HTTP ${res.status}`);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.error(`Bethanny: confirmation email to ${email} errored:`, err);
+      return false;
+    }
+  };
+  const SUBSCRIBERS_FILE = join(DATA_DIR, "subscribers.jsonl");
   const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const subscribeHits = new Map<string, number[]>();
   const SUBSCRIBE_LIMIT = 10; // posts per IP per window
@@ -459,13 +585,13 @@ function runHttp(): void {
       return new Set();
     }
   };
-  app.post("/api/subscribe", (req, res) => {
+  app.post("/api/subscribe", async (req, res) => {
     res.set("Cache-Control", "no-store");
     const body = (req.body ?? {}) as { email?: unknown; company?: unknown };
     // Honeypot: the form's hidden "company" field is empty for humans.
     // A filled one means a bot — answer ok and store nothing.
     if (typeof body.company === "string" && body.company.trim() !== "") {
-      return res.json({ ok: true, already: false });
+      return res.json({ ok: true, already: false, emailed: false });
     }
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     if (email.length < 3 || email.length > 254 || !EMAIL_SHAPE.test(email)) {
@@ -481,20 +607,69 @@ function runHttp(): void {
     hits.push(now);
     subscribeHits.set(ip, hits);
     try {
-      if (storedEmails().has(email)) {
-        return res.json({ ok: true, already: true });
+      const already = storedEmails().has(email);
+      if (!already) {
+        mkdirSync(join(SUBSCRIBERS_FILE, ".."), { recursive: true });
+        appendFileSync(
+          SUBSCRIBERS_FILE,
+          JSON.stringify({ email, at: new Date().toISOString() }) + "\n",
+          "utf8",
+        );
       }
-      mkdirSync(join(SUBSCRIBERS_FILE, ".."), { recursive: true });
-      appendFileSync(
-        SUBSCRIBERS_FILE,
-        JSON.stringify({ email, at: new Date().toISOString() }) + "\n",
-        "utf8",
-      );
-      return res.json({ ok: true, already: false });
+      const emailed = await sendConfirmationEmail(email);
+      return res.json({ ok: true, already, emailed });
     } catch {
       return res.status(500).json({ ok: false, error: "storage_error" });
     }
   });
+  // Unsubscribe flow. GET renders a confirm page (a plain form, no JS)
+  // so link prefetchers can't unsubscribe anyone by fetching the URL;
+  // POST removes the address from subscribers.jsonl.
+  const UNSUB_INVALID_HTML = PAGE(
+    "Unsubscribe — Bethanny",
+    `<h1>Unsubscribe</h1><p>That unsubscribe link isn't valid. It may be from an old email. To be removed, contact <a href="mailto:dvaughn@glenride.com">dvaughn@glenride.com</a>.</p><p><a href="/">Bethanny</a></p>`,
+  );
+  app.get("/api/unsubscribe", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const token = typeof req.query.token === "string" ? req.query.token : "";
+    const email = verifyUnsubscribeToken(token);
+    if (!email) return res.status(400).type("html").send(UNSUB_INVALID_HTML);
+    return res.type("html").send(
+      PAGE(
+        "Unsubscribe — Bethanny",
+        `<h1>Unsubscribe</h1><p>Stop new-skill updates to <strong>${escapeHtml(email)}</strong>?</p><form method="post" action="/api/unsubscribe"><input type="hidden" name="token" value="${escapeHtml(token)}"><button type="submit">Unsubscribe</button></form><p><a href="/">Keep me subscribed</a></p>`,
+      ),
+    );
+  });
+  app.post(
+    "/api/unsubscribe",
+    express.urlencoded({ extended: false }),
+    (req, res) => {
+      res.set("Cache-Control", "no-store");
+      const body = (req.body ?? {}) as { token?: unknown };
+      const token = typeof body.token === "string" ? body.token : "";
+      const email = verifyUnsubscribeToken(token);
+      const wantsHtml =
+        (req.headers.accept ?? "").includes("text/html") ||
+        req.is("application/x-www-form-urlencoded");
+      if (!email) {
+        if (wantsHtml) return res.status(400).type("html").send(UNSUB_INVALID_HTML);
+        return res.status(400).json({ ok: false, error: "invalid_token" });
+      }
+      const removed = removeSubscriber(email);
+      if (wantsHtml) {
+        return res.type("html").send(
+          PAGE(
+            "Unsubscribed — Bethanny",
+            removed
+              ? `<h1>Unsubscribed</h1><p><strong>${escapeHtml(email)}</strong> is removed. No more new-skill updates will be sent to it.</p><p><a href="/">Bethanny</a></p>`
+              : `<h1>Already unsubscribed</h1><p><strong>${escapeHtml(email)}</strong> isn't on the list, so there's nothing to remove.</p><p><a href="/">Bethanny</a></p>`,
+          ),
+        );
+      }
+      return res.json({ ok: true, removed });
+    },
+  );
   app.post("/mcp", async (req, res) => {
     const server = buildServer();
     const transport = new StreamableHTTPServerTransport({
@@ -513,6 +688,9 @@ function runHttp(): void {
   });
   app.get("/mcp", (_req, res) => res.status(405).json({ error: "Use POST /mcp" }));
   app.delete("/mcp", (_req, res) => res.status(405).json({ error: "Use POST /mcp" }));
+  // Create the unsubscribe-token secret on first boot (persisted in
+  // the data dir) so links work from the very first subscribe.
+  getUnsubscribeSecret();
   app.listen(port, () => {
     console.log(`${PRODUCT_NAME} v${VERSION} (MCP) listening on http://localhost:${port}/mcp`);
     console.log(`Health: http://localhost:${port}/health`);

@@ -13,7 +13,7 @@
 
 export const PRODUCT_NAME = "Bethanny";
 export const TAGLINE = "Every skill, one call away.";
-export const VERSION = "1.4.1";
+export const VERSION = "1.5.0";
 
 /** Server instructions. Key behaviors first — the first 512
  *  characters carry the core rules. */
